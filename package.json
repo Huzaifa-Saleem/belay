@@ -1,0 +1,13 @@
+{
+  "name": "belay",
+  "version": "0.2.0",
+  "private": true,
+  "description": "A Claude Code plugin that runs every prompt through research, a swarm of Claude and Codex builders, and cross-model review, keeping only what your tests prove.",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "check": "npm test && claude plugin validate plugin && claude plugin validate ."
+  }
+}

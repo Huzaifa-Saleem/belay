@@ -1,0 +1,49 @@
+#!/usr/bin/env node
+import { spawn } from 'node:child_process'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+
+const args = process.argv.slice(2)
+if (args[0] === '--version') {
+  console.log('codex-cli 0.0.0-fake')
+  process.exit(0)
+}
+if (args[0] !== 'exec' || !args.includes('-o')) throw Error('expected codex exec with -o')
+
+const fake = JSON.parse(process.env.FAKE_CODEX || '{}')
+const prompt = readFileSync(0, 'utf8')
+function trace(event) {
+  if (fake.trace) appendFileSync(fake.trace, JSON.stringify({ pid: process.pid, ...event }) + '\n')
+}
+
+trace({ event: 'start', args, cwd: process.cwd(), prompt })
+console.log('{"type":"starting"}')
+if (fake.session !== null) {
+  console.log(JSON.stringify(fake.session ?? { thread_id: 'fake-thread' }))
+  console.log('{"thread_id":"later-id"}')
+}
+
+if (fake.childMarker) {
+  // An orphan would leave a marker even if the helper killed its direct child.
+  spawn(process.execPath, ['-e', `
+    setTimeout(() => require('node:fs').writeFileSync(process.argv[1], 'alive'), 2300)
+  `, fake.childMarker], { stdio: 'ignore' })
+}
+if (fake.delay) await sleep(fake.delay)
+if (fake.waitFor) {
+  // Bound the lifetime of a detached fake if the test runner itself is stopped.
+  const deadline = Date.now() + 10000
+  while (!existsSync(fake.waitFor) && Date.now() < deadline) await sleep(20)
+}
+for (const [file, text] of Object.entries(fake.files ?? {})) {
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, text)
+}
+
+const fallback = args.includes('--output-schema')
+  ? '{"findings":[],"verdict":"ship","notes":""}'
+  : 'Changed nothing.\n'
+if (fake.output !== null) writeFileSync(args[args.indexOf('-o') + 1], fake.output ?? fallback)
+trace({ event: 'end' })
+process.exitCode = fake.exit ?? 0

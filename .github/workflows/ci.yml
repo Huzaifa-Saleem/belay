@@ -1,0 +1,40 @@
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch replaces the run before it.
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        node: ['20', '22', '24']
+        include:
+          # One macOS job, not three: GitHub's macOS runners are scarce, and three
+          # requested at once were never all given a machine.
+          - os: macos-latest
+            node: '22'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      # No install step: the helper has no dependencies. Tests use a fake `codex`; no model, no secrets.
+      - run: git config --global user.name ci && git config --global user.email ci@example.invalid
+      - run: npm test
+      - run: node plugin/lib/belay.mjs --version && sh plugin/bin/belay --version
+      - name: Manifests are valid JSON
+        run: node -e "for (const f of ['plugin/.claude-plugin/plugin.json', '.claude-plugin/marketplace.json', 'plugin/hooks/hooks.json', 'plugin/lib/review.schema.json']) JSON.parse(require('fs').readFileSync(f, 'utf8'))"
