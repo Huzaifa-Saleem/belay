@@ -15,6 +15,11 @@ folder, line-ending and clean/smudge filters, and running it again after a confl
 a forged result in the mission file, locks under concurrent use, odd file names,
 inherited git environment variables, and the Codex command lines.
 
+### Checked by CI
+
+On every pull request the tests run on Linux with Node 20, 22 and 24, and on macOS with
+Node 22. (Locally they are run on macOS with Node 24.)
+
 ### Checked by hand, with the real tools
 
 With Claude Code 2.1.352 and Codex CLI 0.172.0 on macOS:
@@ -48,8 +53,7 @@ With Claude Code 2.1.352 and Codex CLI 0.172.0 on macOS:
   Codex. Every part has been run; the whole has not been run in one piece. Expect the
   prose to need tuning.
 - Several builders at once on a real repository, and the `large` size.
-- Linux (the tests are written to be portable and CI runs them there), Windows,
-  Node 20 in practice (CI runs it).
+- Windows.
 - Repositories with submodules (refused where they would be unsafe), Git LFS, or very
   large working trees.
 
