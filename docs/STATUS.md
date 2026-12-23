@@ -6,13 +6,14 @@ What has been run, and what has not. Updated with each release.
 
 ### Checked by the test suite
 
-`npm test`: 60 tests of the helper, no dependencies, no network, no model. They use
+`npm test`: 96 tests of the helper, no dependencies, no network, no model. They use
 throwaway repositories and a fake `codex`. They cover the per-prompt hook, missions
 started from a dirty checkout, trust, the pinned proof, ownership and its overlap
 rule, proofs going stale, landing exactly the proved tree, delivery (including files
-the user changed meanwhile, the executable bit and symlinked folders), locks under
-concurrent use, odd file names, inherited git environment variables, and the Codex
-command lines.
+the user changed meanwhile, the executable bit, symlinked folders, a file becoming a
+folder, line-ending and clean/smudge filters, and running it again after a conflict),
+a forged result in the mission file, locks under concurrent use, odd file names,
+inherited git environment variables, and the Codex command lines.
 
 ### Checked by hand, with the real tools
 
@@ -31,10 +32,14 @@ With Claude Code 2.1.352 and Codex CLI 0.172.0 on macOS:
   delivery. Afterwards the checkout had the result as uncommitted changes, the
   untracked file that was there before was intact, nothing was staged and no commit
   had been made.
+- By hand, after the last fixes: a forged "passed" in the mission file was refused at
+  landing; a stand-in command could not replace the pinned proof; a proof that leaves a
+  file behind left no trace; a file-to-folder swap was delivered cleanly.
 - The method itself was used, by hand, to build this plugin: a researcher established
-  the plugin formats, Codex built the helper against a written contract in two rounds,
-  Codex reviewed the method and the contract (25 findings, addressed), and Claude
-  reviewed Codex's helper.
+  the plugin formats; Codex built the helper against a written contract; Codex reviewed
+  the method and the contract (25 findings, addressed in the contract and the prose);
+  Claude reviewed Codex's helper and reproduced 15 defects in throwaway repositories,
+  which Codex fixed in one round, each with a test.
 
 ### Not yet checked
 
