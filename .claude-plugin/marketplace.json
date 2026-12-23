@@ -1,0 +1,11 @@
+{
+  "name": "belay",
+  "owner": { "name": "Huzaifa Saleem" },
+  "plugins": [
+    {
+      "name": "belay",
+      "source": "./plugin",
+      "description": "Runs every prompt through research, a swarm of Claude and Codex builders in separate worktrees, and cross-model review, and keeps only what your tests prove."
+    }
+  ]
+}

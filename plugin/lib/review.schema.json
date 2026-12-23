@@ -1,0 +1,25 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["findings", "verdict", "notes"],
+  "properties": {
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "line", "severity", "summary", "scenario", "evidence"],
+        "properties": {
+          "file": { "type": "string" },
+          "line": { "type": "integer" },
+          "severity": { "type": "string", "enum": ["high", "medium", "low"] },
+          "summary": { "type": "string" },
+          "scenario": { "type": "string" },
+          "evidence": { "type": "string" }
+        }
+      }
+    },
+    "verdict": { "type": "string", "enum": ["ship", "fix", "rethink"] },
+    "notes": { "type": "string" }
+  }
+}
