@@ -35,7 +35,7 @@ In Claude Code:
 /plugin install belay@belay
 ```
 
-Start a new session in a git repository. That is all.
+Start a new session in a git repository. That is all. Outside a git repository Belay stays silent.
 
 You need Node 20 or newer and git. For the second vendor, install the
 [Codex CLI](https://developers.openai.com/codex) and sign in; without it Belay still

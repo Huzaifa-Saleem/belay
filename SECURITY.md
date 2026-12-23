@@ -22,6 +22,7 @@ installing it anywhere that matters.
 | Work changes after it was checked | A proof is tied to the exact tree it ran on. `belay land` refuses anything that changed since, and commits that tree, not the folder's current contents. |
 | A builder edits files it was not given | Each piece declares the files it owns. Declarations that could overlap are refused, including for files that do not exist yet. Changes outside them, or inside another piece's files, are detected from the helper's own snapshot and put back. |
 | A builder edits your tests or configuration to pass | List them under `protect` in `belay.json` (`belay.json` itself always is). Changes are detected from snapshots and put back. This covers files git would track; a file your `.gitignore` hides is invisible to it. |
+| A result is faked by editing the mission's records | The copy of the record in `.belay/` is not what is believed. Proof results, file ownership and starting points are kept in the repository's git directory, outside any worktree, and a mismatch stops landing and delivery. |
 | A quick command stands in for the real tests | A mission's proof is pinned when it starts. Extra commands can be added to a proof run; none can be swapped out. |
 | A repository's own commands run before you have seen them | `setup` and `proof` come from `belay.json`. The helper refuses to run them until you have approved them on this machine, and again whenever they change. |
 | A Codex worker writes where it should not | Codex builders run in Codex's own `workspace-write` sandbox with network off and no extra writable folders; reviewers and researchers in `read-only`. Belay never passes a flag that disables a sandbox or approvals. Codex's sandbox still allows writing to temporary folders: see below. |
@@ -50,7 +51,8 @@ installing it anywhere that matters.
   agent just wrote. A test can do anything you can do. For code you do not trust, run
   Claude Code in a container or a virtual machine.
 - **Prompt injection.** A file in your repository, or a web page a researcher reads, can
-  contain text aimed at the agents. Workers are told such text is material, not
+  contain text aimed at the agents. (Commands from an unapproved `belay.json` are never
+  shown to the session at all.) Workers are told such text is material, not
   instruction, and the limits above bound what a misled worker can do, but they cannot
   stop it being misled.
 - **Your code goes to two vendors** when Codex is installed. Do not use Belay on code
