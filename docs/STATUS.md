@@ -1,0 +1,51 @@
+# Status
+
+What has been run, and what has not. Updated with each release.
+
+## 0.2.0
+
+### Checked by the test suite
+
+`npm test`: 60 tests of the helper, no dependencies, no network, no model. They use
+throwaway repositories and a fake `codex`. They cover the per-prompt hook, missions
+started from a dirty checkout, trust, the pinned proof, ownership and its overlap
+rule, proofs going stale, landing exactly the proved tree, delivery (including files
+the user changed meanwhile, the executable bit and symlinked folders), locks under
+concurrent use, odd file names, inherited git environment variables, and the Codex
+command lines.
+
+### Checked by hand, with the real tools
+
+With Claude Code 2.1.352 and Codex CLI 0.172.0 on macOS:
+
+- `claude plugin validate` passes for the plugin and for the marketplace file.
+- The plugin loaded into a real Claude Code session: a small question was answered
+  with "Belay: direct", and with `/belay:off` state the session behaved as if the
+  plugin were not there.
+- One mission walked through by hand on a scratch repository, command by command as
+  the method prescribes, with a **real Codex builder** and a **real Codex reviewer**
+  started through the helper: commands refused until trusted; mission started from a
+  checkout with uncommitted work; overlapping file claim refused; the builder's changes
+  taken from the helper's snapshot; proof run by the lead; review returned in the
+  required shape without disturbing the builder's session; land; integration proof;
+  delivery. Afterwards the checkout had the result as uncommitted changes, the
+  untracked file that was there before was intact, nothing was staged and no commit
+  had been made.
+- The method itself was used, by hand, to build this plugin: a researcher established
+  the plugin formats, Codex built the helper against a written contract in two rounds,
+  Codex reviewed the method and the contract (25 findings, addressed), and Claude
+  reviewed Codex's helper.
+
+### Not yet checked
+
+- **A complete mission driven by a live session through the plugin**, with the lead
+  following the skill and dispatching the plugin's own Claude subagents alongside
+  Codex. Every part has been run; the whole has not been run in one piece. Expect the
+  prose to need tuning.
+- Several builders at once on a real repository, and the `large` size.
+- Linux (the tests are written to be portable and CI runs them there), Windows,
+  Node 20 in practice (CI runs it).
+- Repositories with submodules (refused where they would be unsafe), Git LFS, or very
+  large working trees.
+
+If you run one of these, an issue saying how it went is a real contribution.
