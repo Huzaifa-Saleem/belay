@@ -218,14 +218,26 @@ executable first on `PATH`: a small script that reads its prompt from stdin, pri
 JSON line with a `thread_id`, optionally writes files into its working directory (so
 "a Codex builder changed these files" can be staged), and writes its `-o` file.
 
-Cover at least: the route hook's every "print nothing" case and its placeholders; a
-mission started from a dirty checkout (the swarm sees the uncommitted work; no user
-branch moves; the user's index is untouched); overlapping `--own` refused; `check` and
-`--restore`; `prove` binding to a tree and going stale after an edit; a proof that
-changes files; `land` refusing unproven or stale work, committing exactly the proved
-tree, and reporting a merge conflict; `deliver` writing uncommitted changes, keeping
-the executable bit, deleting removed files, and refusing to overwrite a file the user
-edited meanwhile; file names with spaces and non-ASCII characters throughout; inherited
-`GIT_DIR`/`GIT_WORK_TREE` not redirecting anything; the Codex commands building the
-right command line, recording the session, honouring `maxParallel`, and reporting the
-helper's own view of what changed; `clean` refusing to drop unlanded work.
+Cover at least: the route hook's every "print nothing" case and its placeholders,
+including a mission in progress; a mission started from a dirty checkout (the swarm
+sees the uncommitted work; no user branch moves; the user's index is untouched);
+commands refused until trusted, and again after they change; `.belay` never entering a
+snapshot even when the repository's ignore rules un-ignore it, and a tracked `.belay`
+refused; ownership overlap refused by pattern for files that do not exist yet, and
+accepted for patterns that cannot overlap; `check` flagging a change inside another
+piece's files, and `--restore`; a file whose name is a glob (`a[1].js`) restored
+without touching `a1.js`; the mission's proof pinned, `--cmd` adding but never
+replacing, `mission proof` for a repository with none; `prove` binding to a tree and
+going stale after an edit; a proof that changes files; `land` refusing unproven, stale
+or partly proved work, refusing when either worktree is on the wrong branch or the
+integration worktree is dirty, committing exactly the proved tree, and reporting a
+merge conflict; `deliver` writing uncommitted changes, keeping the executable bit,
+deleting removed files, refusing to overwrite a file whose content or executable bit
+the user changed meanwhile, refusing to write through a folder that became a symlink,
+and reporting `headMoved`; two helper processes adding pieces or landing at the same
+moment; `piece drop` saving the work under a ref; file names with spaces and non-ASCII
+characters throughout; inherited `GIT_DIR`/`GIT_WORK_TREE` not redirecting anything; a
+dirty submodule refused at mission start; the Codex commands building the right
+command line, recording the builder's session only from `build`, a review not
+overwriting it, honouring `maxParallel`, and reporting the helper's own view of what
+changed; `clean` refusing to drop unlanded work.
