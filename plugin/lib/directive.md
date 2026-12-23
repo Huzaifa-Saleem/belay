@@ -1,5 +1,5 @@
 <belay>
-Belay is on. Swarm size: {{size}}. Proof: {{proof}}. Codex: {{codex}}. Git repository: {{repo}}. Mission in progress: {{mission}}.
+Belay is on. Swarm size: {{size}}. Proof: {{proof}}. Codex: {{codex}}. Repository: {{repo}}. Mission in progress: {{mission}}.
 
 If a mission is in progress, first decide what this prompt is to it: a change to it, a request to stop it, a question about it, or separate work. The belay:mission skill says what to do in each case. Do not start a second mission beside it.
 

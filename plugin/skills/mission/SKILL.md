@@ -43,10 +43,12 @@ Run `belay state --json`.
   stop it (`belay mission abandon <id>`, then say what is kept and where), a question
   about it (answer from `belay status`), or separate work (finish or abandon the first
   mission before starting another; do not run two).
-- **`repo` is null, or the repository has no commits**: Belay cannot keep work safe
-  without a committed starting point. Do the research (step 3), then tell the person
-  and ask which they want: make a first commit so the swarm can run, or have you do the
-  work directly in place without it. Do not build before they answer.
+- **`repo` is null**: this folder is not a git repository, where Belay stays silent, so
+  the person invoked the mission on purpose. Tell them Belay keeps work safe with git
+  worktrees and needs a repository with one commit, and ask which they want: `git init`
+  and a first commit so the swarm can run, or the work done directly without it.
+- **The repository has no commits**: the same question, without the `git init`.
+  Research (step 3) can go ahead while they decide. Do not build before they answer.
 
 ## 1. Size it
 
@@ -288,6 +290,8 @@ done is recorded as landed. Do not narrate the mission; the detail is in `<dir>`
   and `belay status` what each piece reached. Builders that were running are gone:
   treat a piece with changes and no proof as "came back, unchecked" and continue from
   step 7.
+- **A proof or setup leaves files behind.** The helper puts the folder back the way it
+  was before the run, so those files are gone by the time you look. That is intended.
 - **A worker says it is blocked.** Believe it. A clear blocker is a result. Remove the
   blocker or change the plan; do not send the same brief again.
 - **A worker has been quiet for a long time.** `belay diff <id> <name> --stat` shows
