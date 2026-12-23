@@ -9,6 +9,13 @@ function record(r, mission) {
   return JSON.parse(r.read(join(mission.dir, 'mission.json')))
 }
 
+// Simulate historical or interrupted state without creating a record mismatch.
+function restoreRecord(r, mission, saved) {
+  const json = JSON.stringify(saved, null, 2) + '\n'
+  r.write(join(mission.dir, 'mission.json'), json)
+  r.write(join(r.root, '.git/belay', saved.id + '.json'), json)
+}
+
 function proofLogs(r, mission) {
   const folder = join(mission.dir, 'proofs')
   return readdirSync(folder).map(file => r.read(join(folder, file))).join('\n')
@@ -38,6 +45,24 @@ test('setup runs once per worktree and again before proof with --setup', t => {
   assert.equal(r.read(join(m.integration.worktree, '.setup')), expected(m.integration.worktree))
   assert.equal(existsSync(join(r.root, '.setup')), false)
   assert.equal(r.read(join(m.dir, 'briefs/api-2.md')), 'Build api-2\n')
+})
+
+test('ownership normalizes leading ./ and trailing slashes before matching and checking overlap', t => {
+  const r = repo(t, { config: { protect: ['./docs/private/'] } })
+  const m = r.start()
+  const p = r.add(m.id, 'docs', ['docs/'])
+  assert.deepEqual(record(r, m).pieces.docs.own, ['docs'])
+  const add = ['piece', 'add', m.id, 'other', '--vendor', 'claude', '--brief-file', p.brief]
+  for (const own of ['./docs/**', 'docs', './docs/next.md', 'docs/new.md', 'docs/*.txt']) {
+    assert.match(r.run([...add, '--own', own], { code: 1 }).stderr, /docs/)
+  }
+  const lib = r.add(m.id, 'lib', ['./lib/**'])
+  r.write(join(lib.worktree, 'lib/new.js'), 'owned')
+  assert.deepEqual(r.json(['check', m.id, lib.name]).outside, [])
+  r.write(join(p.worktree, 'docs/new.md'), 'mine')
+  r.write(join(p.worktree, 'docs/private/new.md'), 'protected')
+  const check = r.json(['check', m.id, p.name], { code: 2 })
+  assert.deepEqual(check.outside, ['docs/private/new.md'])
 })
 
 test('ownership rejects identical patterns and patterns sharing an existing file', t => {
@@ -136,7 +161,7 @@ test('check --restore repairs only violations, even for names that look like Git
   // Older missions could assign overlapping globs before either piece added files.
   const existing = record(r, { dir })
   existing.pieces.ui.own.push('server/*.js')
-  r.write(join(dir, 'mission.json'), JSON.stringify(existing))
+  restoreRecord(r, { dir }, existing)
   const owned = ['src/components/button', 'test/a界.js', 'test/deep/ab.js', 'other.txt', 'a1.js']
   const created = ['test/deep/a12.js', "odd '目录'.md", 'server/another-piece.js']
   const modified = ['belay.json', ':(glob)*.txt', 'a[1].js']
@@ -187,7 +212,7 @@ test('a missing proof must be discovered once and doing so invalidates any old r
   const previous = { passed: true, commands: ['true'], tree: r.git('rev-parse', m.base + '^{tree}') }
   old.pieces.missing.proof = previous
   old.integration.proof = previous
-  r.write(join(m.dir, 'mission.json'), JSON.stringify(old))
+  restoreRecord(r, m, old)
   const discover = ['mission', 'proof', m.id]
   const commands = ['echo discovered', 'test -f base.txt']
   r.run([...discover, '--cmd', commands[0], '--cmd', commands[1]])
@@ -210,7 +235,7 @@ test('a passing result for the exact tree cannot skip a required command', t => 
     const current = record(r, m)
     const target = name === 'integration' ? current.integration : current.pieces[name]
     target.proof.commands.pop()
-    r.write(join(m.dir, 'mission.json'), JSON.stringify(current))
+    restoreRecord(r, m, current)
     if (name === 'integration') {
       r.run(['deliver', m.id], { code: 1 })
       assert.equal(r.read('base.txt'), 'base\n')
@@ -246,34 +271,162 @@ test('proof stops at failure, keeps full output on disk and stores a failed proo
   r.run(['land', m.id, 'failed'], { code: 1 })
 })
 
-test('proof retries one mutation, rejects continuing changes and preserves every run', t => {
-  const generate = 'if test -f generated; then echo "$BELAY_MISSION-retry"; else echo generated > generated; fi'
-  const r = repo(t, { config: { proof: [generate] } })
+test('setup restores trackable files, names them and leaves ignored dependencies installed', t => {
+  const setup = 'mkdir -p node_modules; echo installed > node_modules/lib; echo setup > setup-leftover; echo setup > file'
+  const r = repo(t, {
+    files: { '.gitignore': 'node_modules/\n', file: 'before' },
+    config: { setup: [setup], proof: ['test -f node_modules/lib && test ! -e setup-leftover'] },
+  })
   const m = r.start()
-  const { worktree } = r.add(m.id, 'generate')
-  const args = ['prove', m.id, 'generate']
-  const stable = r.json(args)
-  assert.equal(stable.passed, true)
-  assert.equal(r.git('show', stable.tree + ':generated'), 'generated')
-  assert.ok(proofLogs(r, m).includes(m.id + '-retry'))
-  const command = 'echo again >> generated; echo still-changing'
-  const { stderr, stdout } = r.run([...args, '--cmd', command, '--json'], { code: 1 })
-  assert.match(stderr, /the proof keeps changing files/)
-  assert.equal(JSON.parse(stdout).passed, false)
-  assert.equal(r.read(join(worktree, 'generated')), 'generated\nagain\nagain\n')
-  assert.equal(record(r, m).pieces.generate.proof.passed, false)
-  assert.ok(proofLogs(r, m).includes(m.id + '-retry'))
-  assert.match(proofLogs(r, m), /still-changing/)
+  const brief = join(r.tmp, 'brief')
+  r.write(brief, 'Setup test')
+  const added = r.run(['piece', 'add', m.id, 'build', '--vendor', 'claude', '--own', 'file', '--brief-file', brief])
+  const piece = record(r, m).pieces.build
+  for (const target of [m.integration, piece]) {
+    assert.equal(r.read(join(target.worktree, 'file')), 'before')
+    assert.equal(existsSync(join(target.worktree, 'setup-leftover')), false)
+    assert.equal(r.read(join(target.worktree, 'node_modules/lib')), 'installed\n')
+  }
+  assert.match(added.stdout + added.stderr, /setup-leftover/)
+  r.write(join(piece.worktree, 'file'), 'builder edit')
+  r.run(['prove', m.id, 'build', '--setup'])
+  r.run(['land', m.id, 'build'])
+  assert.equal(r.read(join(m.integration.worktree, 'file')), 'builder edit')
 })
 
-test('proof timeout also stops a background child', async t => {
-  const command = '(sleep 2; touch survived) & wait'
+test('proof runs once and restores the original tree after either success or failure', t => {
+  const mutate = 'echo ran >> runs.cache; echo effect > leftover; echo changed > file; rm draft'
+  const r = repo(t, {
+    files: { '.gitignore': '*.cache\n', file: 'base' },
+    config: { proof: [mutate] },
+  })
+  const m = r.start()
+  const p = r.add(m.id, 'generate')
+  r.write(join(p.worktree, 'file'), 'builder change')
+  r.write(join(p.worktree, 'draft'), 'untracked work')
+  for (const [attempt, code] of [1, 0].entries()) {
+    const proof = r.json(['prove', m.id, p.name, '--cmd', `exit ${code}`], { code })
+    assert.equal(proof.passed, code === 0)
+    assert.equal(r.git('show', proof.tree + ':file'), 'builder change')
+    assert.equal(r.git('show', proof.tree + ':draft'), 'untracked work')
+    assert.equal(r.read(join(p.worktree, 'file')), 'builder change')
+    assert.equal(r.read(join(p.worktree, 'draft')), 'untracked work')
+    assert.equal(existsSync(join(p.worktree, 'leftover')), false)
+    assert.equal(r.read(join(p.worktree, 'runs.cache')), 'ran\n'.repeat(attempt + 1))
+    assert.equal(record(r, m).pieces.generate.proof.tree, proof.tree)
+  }
+  r.run(['land', m.id, p.name])
+  assert.equal(r.read(join(m.integration.worktree, 'draft')), 'untracked work')
+  assert.equal(existsSync(join(m.integration.worktree, 'leftover')), false)
+})
+
+test('proof cleanup keeps ignored dependencies even if the proof removes .gitignore', t => {
+  const r = repo(t, { files: { '.gitignore': '*.cache\nvendor/\n' }, config: { proof: ['rm .gitignore'] } })
+  const m = r.start()
+  const p = r.add(m.id, 'dependencies')
+  const cached = join(p.worktree, 'keep.cache')
+  r.write(cached, 'already installed')
+  r.write(join(p.worktree, 'vendor/.gitignore'), 'build/\n')
+  r.run(['prove', m.id, p.name])
+  assert.equal(r.read(cached), 'already installed')
+  assert.equal(r.read(join(p.worktree, 'vendor/.gitignore')), 'build/\n')
+  assert.equal(r.read(join(p.worktree, '.gitignore')), '*.cache\nvendor/\n')
+})
+
+test('proof cleanup removes new files hidden by temporary ignore rules', t => {
+  const proof = ['echo leftover >> .gitignore; touch leftover']
+  const r = repo(t, { files: { '.gitignore': '*.cache\n' }, config: { proof } })
+  const m = r.start()
+  const p = r.add(m.id, 'artifacts')
+  r.run(['prove', m.id, p.name])
+  assert.equal(existsSync(join(p.worktree, 'leftover')), false)
+  assert.equal(r.read(join(p.worktree, '.gitignore')), '*.cache\n')
+})
+
+test('proof cleanup restores original attributes before reconstructing file contents', t => {
+  const files = { '.gitattributes': 'file -text\n', file: 'original\r\n' }
+  const proof = [`echo 'file text eol=lf' > .gitattributes; printf 'modified\\r\\n' > file`]
+  const r = repo(t, { files, config: { proof } })
+  const m = r.start()
+  const p = r.add(m.id, 'attributes')
+  r.run(['prove', m.id, p.name])
+  for (const [path, content] of Object.entries(files)) assert.equal(r.read(join(p.worktree, path)), content)
+})
+
+test('setup cleanup restores the integration index after a setup command stages its changes', t => {
+  const setup = ['echo installed > base.txt; git add -- base.txt']
+  const r = repo(t, { config: { setup } })
+  const m = r.start()
+  const cwd = m.integration.worktree
+  assert.equal(r.git('-C', cwd, 'show', ':base.txt'), 'base')
+  assert.equal(r.read(join(cwd, 'base.txt')), 'base\n')
+})
+
+test('proof cleanup restores the builder’s staging area separately from unstaged edits', t => {
+  const r = repo(t, { config: { proof: ['echo proof > base.txt; git add -- base.txt'] } })
+  const m = r.start()
+  const p = r.add(m.id, 'index')
+  const file = join(p.worktree, 'base.txt')
+  r.write(file, 'staged by builder')
+  r.git('-C', p.worktree, 'add', '--', 'base.txt')
+  r.write(file, 'unstaged by builder')
+  const { tree } = r.json(['prove', m.id, p.name])
+  assert.equal(r.git('show', tree + ':base.txt'), 'unstaged by builder')
+  assert.equal(r.read(file), 'unstaged by builder')
+  assert.equal(r.git('-C', p.worktree, 'show', ':base.txt'), 'staged by builder')
+})
+
+test('failed setup is recorded and cleaned up without discarding the new piece', t => {
+  const setup = 'case "$PWD" in */broken) echo changed > file; touch debris; exit 8;; esac'
+  const r = repo(t, { files: { file: 'original' }, config: { setup: [setup] } })
+  const m = r.start()
+  const brief = join(r.tmp, 'brief')
+  r.write(brief, 'Preserve me')
+  const result = r.run(['piece', 'add', m.id, 'broken', '--vendor', 'claude', '--own', 'file',
+    '--brief-file', brief], { code: 1 })
+  assert.match(result.stderr, /setup/i)
+  const p = record(r, m).pieces.broken
+  assert.equal(r.read(join(m.dir, 'briefs/broken.md')), 'Preserve me')
+  assert.equal(r.read(join(p.worktree, 'file')), 'original')
+  assert.equal(existsSync(join(p.worktree, 'debris')), false)
+  assert.ok(p.setup?.failed || p.setup?.passed === false)
+})
+
+test('slow piece setup releases mission locks so another piece can prove before it finishes', async t => {
+  const setup = `case "$PWD" in */slow)
+    touch "$TMPDIR/started"
+    while test ! -e "$TMPDIR/release"; do sleep 0.05; done
+  esac`
+  const r = repo(t, { config: { setup: [setup], proof: ['true'], proofSeconds: 15 } })
+  const m = r.start()
+  const fast = r.add(m.id, 'fast', ['one'])
+  const slow = r.asyncRun(['piece', 'add', m.id, 'slow', '--vendor', 'claude', '--own', 'two',
+    '--brief-file', fast.brief])
+  const marker = join(r.tmp, 'started')
+  let proof
+  try {
+    for (let i = 0; i < 250 && !existsSync(marker); i++) await delay(20)
+    assert.ok(existsSync(marker))
+    assert.ok(record(r, m).pieces.slow)
+    proof = r.asyncRun(['prove', m.id, 'fast'])
+    const completed = await Promise.race([proof, delay(5000, null, { ref: false })])
+    assert.ok(completed, 'proof was blocked waiting for unrelated setup')
+    assert.ok(record(r, m).pieces.fast.proof.passed)
+  } finally {
+    r.write(join(r.tmp, 'release'), '')
+    await Promise.all([slow, proof])
+  }
+})
+
+test('proof timeout restores files and also stops a background child', async t => {
+  const command = 'touch timeout-debris; (sleep 2; touch survived) & wait'
   const r = repo(t, { config: { proofSeconds: 1, proof: [command] } })
   const { id } = r.start()
   const { worktree } = r.add(id, 'timeout')
   const proof = r.json(['prove', id, 'timeout'], { code: 1 })
   assert.equal(proof.passed, false)
   assert.equal(proof.results[0].timedOut, true)
+  assert.equal(existsSync(join(worktree, 'timeout-debris')), false)
   await delay(1250)
   assert.equal(existsSync(join(worktree, 'survived')), false)
 })
@@ -328,7 +481,7 @@ test('drop and clean preserve work inside a populated submodule even when its gi
   }
 })
 
-test('land refuses wrong branches, moved commits and dirty integration without moving any ref', t => {
+test('land refuses wrong branches, a moved integration head and dirty integration without moving any ref', t => {
   const r = repo(t)
   const m = r.start()
   const p = r.add(m.id, 'patch')
@@ -348,10 +501,10 @@ test('land refuses wrong branches, moved commits and dirty integration without m
     git('switch', '-q', '-c', 'unexpected-' + target.branch.split('/').at(-1))
     refused()
     git('switch', '-q', target.branch)
-    git('commit', '--allow-empty', '-qm', 'moved independently')
-    refused()
-    git('reset', '--soft', m.base)
   }
+  r.git('-C', m.integration.worktree, 'commit', '--allow-empty', '-qm', 'moved independently')
+  refused()
+  r.git('-C', m.integration.worktree, 'reset', '--soft', m.base)
   const local = join(m.integration.worktree, 'local')
   r.write(local, 'untracked')
   refused()
@@ -478,24 +631,125 @@ test('literal ownership includes future descendants but disjoint same-level exte
   assert.match(r.run([...add, '--own', '**/*.js'], { code: 1 }).stderr, /types/)
 })
 
-test('drop will not force away ignored or staged-only versions outside the snapshot', t => {
+test('drop and clean allow ignored dependencies and keep them out of saved work', t => {
+  const r = repo(t, { files: { '.gitignore': 'node_modules/\n' } })
+  const m = r.start()
+  const p = r.add(m.id, 'discard', ['src'])
+  const other = r.add(m.id, 'empty', ['test'])
+  for (const target of [p, other, m.integration]) {
+    r.write(join(target.worktree, 'node_modules/sample/index.js'), 'dependency')
+  }
+  const { ref } = r.json(['piece', 'drop', m.id, p.name])
+  assert.equal(r.git('rev-parse', ref + '^{tree}'), r.git('rev-parse', m.base + '^{tree}'))
+  r.run(['clean', m.id])
+  for (const target of [p, other, m.integration]) assert.equal(existsSync(target.worktree), false)
+})
+
+test('drop will not force away a staged-only version outside the snapshot', t => {
   const r = repo(t, { files: { '.gitignore': '*.tmp\n', file: 'base' } })
   const m = r.start()
   const p = r.add(m.id, 'valuable')
   const drop = ['piece', 'drop', m.id, p.name]
   r.run([...drop, '--force'], { code: 1 })
   const file = join(p.worktree, 'file')
-  const ignored = join(p.worktree, 'unique.tmp')
-  r.write(ignored, 'save me')
-  r.run(drop, { code: 1 })
-  assert.equal(r.read(ignored), 'save me')
-  unlinkSync(ignored)
   r.write(file, 'staged only')
   r.git('-C', p.worktree, 'add', '--', 'file')
   r.write(file, 'later edits')
   r.run(drop, { code: 1 })
   assert.equal(r.git('-C', p.worktree, 'show', ':file'), 'staged only')
   assert.equal(r.read(file), 'later edits')
+})
+
+for (const operation of ['land', 'drop']) {
+  test(`${operation} folds builder commits and later edits into the piece snapshot`, t => {
+    const r = repo(t, { config: { proof: ['test -f committed'] } })
+    const m = r.start()
+    const p = r.add(m.id, 'builder')
+    r.write(join(p.worktree, 'committed'), 'builder work')
+    r.git('-C', p.worktree, 'add', '--', 'committed')
+    r.git('-C', p.worktree, 'commit', '-qm', 'builder commit')
+    r.write(join(p.worktree, 'base.txt'), 'later edit')
+    const { tree } = r.json(['prove', m.id, p.name])
+    let ref
+    if (operation === 'land') {
+      r.run(['land', m.id, p.name])
+      ref = p.branch
+      assert.equal(r.git('rev-parse', m.integration.branch + '^2'), r.git('rev-parse', ref))
+    } else {
+      ref = r.json(['piece', 'drop', m.id, p.name]).ref
+    }
+    assert.equal(r.git('rev-parse', ref + '^'), m.base)
+    assert.equal(r.git('rev-parse', ref + '^{tree}'), tree)
+    assert.equal(r.git('show', ref + ':committed'), 'builder work')
+    assert.equal(r.git('show', ref + ':base.txt'), 'later edit')
+  })
+}
+
+test('land adopts an interrupted merge without creating another commit', t => {
+  const r = repo(t, { config: { proof: ['true'] } })
+  const m = r.start()
+  const p = r.add(m.id, 'interrupted')
+  r.write(join(p.worktree, 'feature'), 'ready')
+  r.run(['prove', m.id, p.name])
+  r.run(['prove', m.id, 'integration'])
+  const checkpoint = record(r, m)
+  const land = ['land', m.id, p.name]
+  r.run(land)
+  const merge = r.git('rev-parse', m.integration.branch)
+  const commit = r.git('rev-parse', p.branch)
+  checkpoint.pieces.interrupted.head = commit
+  restoreRecord(r, m, checkpoint)
+  r.run(land)
+  const recovered = record(r, m)
+  assert.equal(r.git('rev-parse', m.integration.branch), merge)
+  assert.equal(r.git('rev-parse', p.branch), commit)
+  assert.equal(recovered.pieces.interrupted.landed, merge)
+  assert.equal(recovered.integration.head, merge)
+  assert.equal(recovered.integration.proof, null)
+})
+
+test('land refuses to adopt a merge with the expected parents but a different tree', t => {
+  const r = repo(t, { config: { proof: ['true'] } })
+  const m = r.start()
+  const p = r.add(m.id, 'unmerged')
+  r.write(join(p.worktree, 'feature'), 'proved work')
+  r.run(['prove', m.id, p.name])
+  const checkpoint = record(r, m)
+  const land = ['land', m.id, p.name]
+  r.run(land)
+  const commit = r.git('rev-parse', p.branch)
+  checkpoint.pieces.unmerged.head = commit
+  restoreRecord(r, m, checkpoint)
+  // A merge with the right parents can still discard the entire piece.
+  const unrelated = r.git('commit-tree', m.base + '^{tree}', '-p', m.base, '-p', commit, '-m', 'Discard changes')
+  r.git('-C', m.integration.worktree, 'reset', '--hard', unrelated)
+  r.run(land, { code: 1 })
+  assert.equal(r.git('rev-parse', m.integration.branch), unrelated)
+  assert.equal(r.git('rev-parse', p.branch), commit)
+  assert.ok(!record(r, m).pieces.unmerged.landed)
+})
+
+test('diff --out refreshes only its own unchanged files inside the mission', t => {
+  const r = repo(t)
+  const m = r.start()
+  const p = r.add(m.id, 'patch')
+  const args = ['diff', m.id, p.name, '--out']
+  const path = join(m.dir, 'reviews/patch.diff')
+  const file = join(p.worktree, 'base.txt')
+  r.write(file, 'first')
+  r.run([...args, path])
+  assert.match(r.read(path), /first/)
+  r.write(file, 'second')
+  r.run([...args, path])
+  assert.match(r.read(path), /second/)
+  const outside = join(r.tmp, 'outside.patch')
+  r.run([...args, outside])
+  r.write(path, 'edited by user')
+  for (const protectedFile of [path, outside, join(m.dir, 'ask.md')]) {
+    const before = r.read(protectedFile)
+    r.run([...args, protectedFile], { code: 1 })
+    assert.equal(r.read(protectedFile), before)
+  }
 })
 
 test('diff --out cannot overwrite a user file or recreate a tracked deletion', t => {

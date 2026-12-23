@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, renameSync, symlinkSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { join } from 'node:path'
 import { repo, shim } from './repo.mjs'
@@ -28,7 +28,7 @@ test('hooks skip nonrequests, workers and disabled sessions, and render runtime 
   assert.equal(hook('session-start', { agent_type: 'developer' }), '')
   const route = hook('route', { prompt: 'go' })
   assert.equal(JSON.parse(r.run(['--json', 'route'], { input: '{"prompt":"go"}' }).stdout), route)
-  assert.match(route, /Swarm size: large\. Proof: first && echo \$&\. Codex: available\. Git repository: yes/)
+  assert.match(route, /Swarm size: large\. Proof: first && echo \$&\. Codex: available\. Repository: yes/)
   for (const agent_type of ['', undefined]) {
     const primer = hook('session-start', { agent_type })
     assert.ok(primer.includes(shim))
@@ -57,8 +57,9 @@ test('doctor and state distinguish absent Codex, absent Git history and invalid 
   assert.equal(state.enabled, true)
   assert.equal(state.size, 'medium')
   assert.equal(state.codex.found, false)
-  assert.match(r.run(['route'], { env, cwd: r.tmp, input: '{"prompt":"go"}' }).stdout,
-    /Proof: none configured\. Codex: not installed\. Git repository: no/)
+  for (const hook of ['route', 'session-start']) {
+    assert.equal(r.run([hook], { env, cwd: r.tmp, input: '{"prompt":"go"}' }).stdout, '')
+  }
   assert.match(r.run(['doctor'], { env }).stdout, /warn.*codex/i)
   assert.match(r.run(['doctor']).stdout, /warn.*proof/i)
   const empty = join(r.tmp, 'new')
@@ -265,6 +266,7 @@ test('altering a pinned config or discovered proof cannot run unapproved command
     const record = JSON.parse(r.read(file))
     record.proof.commands = ['touch "$TMPDIR/wrong-command"']
     r.write(file, JSON.stringify(record))
+    r.write('.git/belay/' + m.id + '.json', JSON.stringify(record))
     const denied = r.run(['prove', m.id, piece.name], { code: 4 })
     assert.match(denied.stderr, /pin|trust/i)
     assert.match(denied.stdout, /wrong-command/)
@@ -312,4 +314,77 @@ test('a live lock times out naming its owner without changing the record', t => 
   assert.match(stderr, /^belay: .*timed out.*prove .*integration.*\n$/)
   assert.equal(r.read(lock), owner)
   assert.equal(r.read(join(m.dir, 'mission.json')), before)
+})
+
+test('hooks hide unapproved proof text and bound trusted previews to one line', t => {
+  const proof = ['first\nsecond', 'injected ' + 'x'.repeat(250)]
+  const r = repo(t, { config: { proof }, trust: false })
+  const hooks = () => ['route', 'session-start'].map(name =>
+    r.run([name], { input: '{"prompt":"go"}' }).stdout)
+  for (const text of hooks()) {
+    assert.doesNotMatch(text, /first\nsecond|injected/)
+    assert.match(text, /proof: not approved yet/i)
+  }
+  r.run(['trust'])
+  for (const text of hooks()) {
+    assert.ok(text.includes(proof.join(' && ').replace('\n', ' ').slice(0, 200)))
+    assert.ok(!text.includes(proof.join(' && ').replace('\n', ' ').slice(0, 201)))
+  }
+})
+
+test('renaming a checkout keeps hooks, state and new missions usable', t => {
+  const r = repo(t, { config: { proof: ['true'] } })
+  const m = r.start()
+  const p = r.add(m.id, 'edit')
+  r.run(['prove', m.id, p.name])
+  const cwd = join(r.tmp, 'moved project')
+  renameSync(r.root, cwd)
+  for (const hook of ['route', 'session-start']) {
+    assert.ok(r.run([hook], { input: '{"prompt":"go"}', cwd }).stdout.includes(m.id))
+  }
+  assert.equal(r.json(['state'], { cwd }).mission.id, m.id)
+  const next = r.json(['mission', 'start', '--title', 'another'], { cwd })
+  assert.equal(next.dirty, 0)
+  assert.ok(next.integration.worktree.startsWith(cwd + '/'))
+  r.run(['prove', m.id, p.name], { cwd })
+})
+
+test('forged proof results in mission.json cannot authorize landing or delivery', t => {
+  const r = repo(t, { config: { proof: ['false'] } })
+  const m = r.start()
+  const p = r.add(m.id, 'edit')
+  r.write(join(p.worktree, 'base.txt'), 'edit')
+  const copy = join(m.dir, 'mission.json')
+  for (const target of [p.name, 'integration']) {
+    const piece = target === p.name
+    r.run(['prove', m.id, target], { code: 1 })
+    const original = r.read(copy)
+    const record = JSON.parse(original)
+    const proof = (piece ? record.pieces.edit : record.integration).proof
+    assert.equal(proof.passed, false)
+    proof.passed = true
+    r.write(copy, JSON.stringify(record))
+    const args = piece ? ['land', m.id, target] : ['deliver', m.id]
+    assert.match(r.run(args, { code: 1 }).stderr, /mission.json.*disagree|mismatch/i)
+    assert.equal(r.read('base.txt'), 'base\n')
+    assert.deepEqual(JSON.parse(r.read('.git/belay/' + m.id + '.json')), JSON.parse(original))
+    r.write(copy, original)
+    if (piece) {
+      assert.equal(r.git('rev-parse', m.integration.branch), m.base)
+      r.run([...args, '--unproven'])
+    }
+  }
+})
+
+test('check takes ownership and the piece base from the common Git directory', t => {
+  const r = repo(t)
+  const m = r.start()
+  const p = r.add(m.id, 'edit', ['mine'])
+  r.write(join(p.worktree, 'other'), 'outside')
+  const copy = join(m.dir, 'mission.json')
+  const record = JSON.parse(r.read(copy))
+  record.pieces.edit.own = ['**']
+  record.pieces.edit.base = 'unknown'
+  r.write(copy, JSON.stringify(record))
+  assert.deepEqual(r.json(['check', m.id, 'edit'], { code: 2 }).outside, ['other'])
 })
