@@ -231,7 +231,7 @@ After `build` and `resume` the helper prints `{ piece, exit, report, session, ch
 
 ## Tests
 
-`npm test` runs `node --test "test/**/*.test.mjs"` with no dependencies and no network.
+`npm test` runs `node --test test/*.test.mjs` with no dependencies and no network. (The shell expands the pattern: Node 20 does not accept patterns itself.)
 Tests make throwaway repositories under the system temp folder and put a fake `codex`
 executable first on `PATH`: a small script that reads its prompt from stdin, prints a
 JSON line with a `thread_id`, optionally writes files into its working directory (so
