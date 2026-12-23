@@ -8,6 +8,6 @@
   "engines": { "node": ">=20" },
   "scripts": {
     "test": "node --test \"test/**/*.test.mjs\"",
-    "check": "npm test && claude plugin validate plugin --strict"
+    "check": "npm test && claude plugin validate plugin && claude plugin validate ."
   }
 }

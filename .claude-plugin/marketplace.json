@@ -1,6 +1,9 @@
 {
   "name": "belay",
-  "owner": { "name": "Huzaifa Saleem" },
+  "description": "Belay: every prompt in Claude Code handled by a researched, proven, cross-reviewed swarm of Claude and Codex agents.",
+  "owner": {
+    "name": "Huzaifa Saleem"
+  },
   "plugins": [
     {
       "name": "belay",
