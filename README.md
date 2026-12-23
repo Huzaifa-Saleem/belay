@@ -15,13 +15,14 @@ you ─ "add retry with backoff to the upload client, with tests"
  │
  ├─ research      3 researchers, in parallel: where it lives, how errors are handled
  │                here, what the HTTP library really does on timeout
- ├─ plan          2 pieces with separate files and a fixed contract between them
- ├─ build         Codex builds the retry policy  ·  Claude wires it into the client
+ ├─ plan          3 pieces with separate files and a fixed contract between them
+ ├─ build         Codex builds the retry policy  ·  Claude builds a flaky test server
  │                (each in its own worktree, at the same time)
+ │                then Claude wires both into the client, starting from their result
  ├─ prove         the lead runs `npm test` itself in each worktree
  ├─ review        Claude reviews Codex's piece  ·  Codex reviews Claude's
  │                (findings need a scenario and evidence, and are checked before use)
- ├─ integrate     pieces land, the proof runs on the whole
+ ├─ integrate     pieces land one by one, the proof runs on the whole
  └─ deliver       the result appears in your checkout as uncommitted changes
 ```
 
@@ -59,9 +60,11 @@ Tell it what proves your code works, once, in `belay.json` at the root of the re
 ```
 
 `proof` is what the lead runs before it believes anything. `setup` runs once in each
-fresh worktree, because a worktree has none of your installed dependencies. Without a
-`proof`, Belay looks for your project's checks and tells you which it used; with none
-at all, it says plainly that the result is unproven.
+fresh worktree, because a worktree has none of your installed dependencies. The first
+time, and whenever these commands change, Belay shows them to you and asks before
+running them: they run with your rights. Without a `proof`, Belay looks for your
+project's checks and tells you which it used; with none at all it asks before handing
+you an unproven result.
 
 | Type | To |
 |---|---|
@@ -95,13 +98,16 @@ triage. `/belay:off` removes it.
 
 ## Safety
 
-- Codex workers run in Codex's own sandbox: builders may write only inside their
-  worktree, reviewers and researchers are read-only. Belay never passes a flag that
-  turns a sandbox or approvals off.
-- Claude workers are ordinary Claude Code subagents: they inherit your session's
-  permission rules and mode. Belay adds none and removes none.
-- A piece that changes files outside the ones it owns has those changes put back.
-  Paths you list under `protect` cannot be changed by any piece.
+- Codex workers run in Codex's own sandbox: builders in `workspace-write` (their
+  worktree and temporary folders, no network), reviewers and researchers in
+  `read-only`. Belay never passes a flag that turns a sandbox or approvals off.
+- Claude builders are ordinary Claude Code subagents: they inherit your session's
+  permission rules and mode. Belay adds none and removes none. Claude researchers and
+  reviewers are given no shell and no editing tools.
+- A piece that changes files outside the ones it owns has those changes put back, and
+  paths you list under `protect` are put back if any piece touches them. This is
+  detection after the fact, from the helper's own snapshots, not confinement.
+- `setup` and `proof` commands from a repository are not run until you have approved them.
 - The helper never pushes and never touches a remote.
 
 A builder that may run your tests can do whatever your tests can do. Read
