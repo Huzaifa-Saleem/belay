@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process'
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
@@ -19,8 +19,10 @@ function trace(event) {
 
 trace({ event: 'start', args, cwd: process.cwd(), prompt })
 console.log('{"type":"starting"}')
-console.log(JSON.stringify(fake.session ?? { thread_id: 'fake-thread' }))
-console.log('{"thread_id":"later-id"}')
+if (fake.session !== null) {
+  console.log(JSON.stringify(fake.session ?? { thread_id: 'fake-thread' }))
+  console.log('{"thread_id":"later-id"}')
+}
 
 if (fake.childMarker) {
   // An orphan would leave a marker even if the helper killed its direct child.
@@ -29,6 +31,11 @@ if (fake.childMarker) {
   `, fake.childMarker], { stdio: 'ignore' })
 }
 if (fake.delay) await sleep(fake.delay)
+if (fake.waitFor) {
+  // Bound the lifetime of a detached fake if the test runner itself is stopped.
+  const deadline = Date.now() + 10000
+  while (!existsSync(fake.waitFor) && Date.now() < deadline) await sleep(20)
+}
 for (const [file, text] of Object.entries(fake.files ?? {})) {
   mkdirSync(dirname(file), { recursive: true })
   writeFileSync(file, text)

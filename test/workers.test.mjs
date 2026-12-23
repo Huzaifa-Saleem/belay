@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync, readdirSync, renameSync, symlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { helper, repo } from './repo.mjs'
@@ -88,6 +88,19 @@ test('build reports snapshot changes despite a false report, resume reuses the f
   assert.deepEqual(second.args, [
     'exec', 'resume', 'fake-thread', ...flags, '-c', 'sandbox_mode="workspace-write"', ...workspace, '-o', report, '-',
   ])
+})
+
+test('a failed build without a thread ID keeps the earlier resumable session', t => {
+  const r = workerRepo(t)
+  const { id, dir } = r.start()
+  r.add(id, 'retry', ['**'], 'codex')
+  const build = ['codex', 'build', id, 'retry']
+  r.run(build, { env: r.fake({ session: { thread_id: 'original' } }) })
+  const failed = r.json(build, { env: r.fake({ session: null, output: null, exit: 7 }), code: 7 })
+  assert.equal(failed.session, 'original')
+  assert.equal(r.mission(dir).pieces.retry.session, 'original')
+  r.run(['codex', 'resume', id, 'retry', '--message-file', 'base.txt'], { env: r.fake({}) })
+  assert.deepEqual(r.calls().at(-1).args.slice(0, 3), ['exec', 'resume', 'original'])
 })
 
 test('review receives request, brief, proof and diff in a read-only worktree and validates fresh output', t => {
@@ -212,6 +225,103 @@ test('parallel helpers share one worker limit and save both session updates', as
   const { pieces } = r.mission(dir)
   for (const name of names) assert.equal(pieces[name].session, name)
   assert.deepEqual(readdirSync(locks).filter(name => name !== stale), [])
+})
+
+function groupAlive(pid) {
+  try {
+    process.kill(-pid, 0)
+    return true
+  } catch (err) {
+    if (err.code === 'ESRCH') return false
+    // macOS can briefly deny signalling a group while it is being reaped.
+    if (err.code === 'EPERM') return true
+    throw err
+  }
+}
+
+async function orphanedBuild(t, maxParallel = 1) {
+  const r = workerRepo(t, { codex: { maxParallel } })
+  const { id } = r.start()
+  for (const name of ['one', 'two']) r.add(id, name, [name], 'codex')
+  const build = name => ['codex', 'build', id, name]
+  const gate = join(r.tmp, 'release')
+  const env = { ...r.env, ...r.fake({ waitFor: gate, output: null }) }
+  const child = spawn(process.execPath, [helper, ...build('one')], { cwd: r.root, env, stdio: 'ignore' })
+  const closed = once(child, 'close')
+  for (let i = 0; i < 250 && !existsSync(r.trace); i++) await sleep(20)
+  child.kill('SIGKILL')
+  assert.deepEqual(await closed, [null, 'SIGKILL'])
+  const [{ pid }] = r.calls()
+  assert.ok(groupAlive(pid), 'expected the detached worker to outlive the helper')
+  async function release() {
+    r.write(gate, 'done')
+    for (let i = 0; i < 250 && groupAlive(pid); i++) await sleep(20)
+    assert.ok(!groupAlive(pid), 'detached fake did not finish')
+  }
+  return { r, build, release }
+}
+
+test('after SIGKILL a surviving Codex group blocks a second build of the same piece', async t => {
+  const { r, build, release } = await orphanedBuild(t)
+  try {
+    // The duplicate must be refused while the first worker is still waiting.
+    const result = spawnSync(process.execPath, [helper, ...build('one')], {
+      cwd: r.root, env: { ...r.env, ...r.fake({}) }, encoding: 'utf8', timeout: 4000,
+    })
+    assert.ifError(result.error)
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /running|busy|active|alive/i)
+    assert.equal(r.calls().length, 1)
+  } finally {
+    await release()
+  }
+  r.run(build('one'), { env: r.fake({}) })
+  assert.deepEqual(r.events().map(e => e.event), ['start', 'end', 'start', 'end'])
+})
+
+test('after SIGKILL a surviving Codex group occupies its slot until it exits', async t => {
+  const { r, build, release } = await orphanedBuild(t)
+  const rival = r.asyncRun(build('two'), { env: r.fake({}) })
+  const results = await Promise.allSettled([rival, sleep(500).then(release)])
+  for (const result of results) if (result.status === 'rejected') throw result.reason
+  assert.deepEqual(r.events().map(e => e.event), ['start', 'end', 'start', 'end'])
+  assert.deepEqual(readdirSync(join(r.root, '.belay/locks')), [])
+})
+
+test('a checkout rename cannot hide a surviving builder from a second build', async t => {
+  const { r, build, release } = await orphanedBuild(t, 3)
+  const cwd = join(r.tmp, 'moved project')
+  try {
+    renameSync(r.root, cwd)
+    const { stderr } = r.run(build('one'), { cwd, code: 1, env: r.fake({}) })
+    assert.match(stderr, /running|busy|active|alive/i)
+    assert.equal(r.calls().length, 1)
+  } finally {
+    await release()
+  }
+  r.run(build('one'), { cwd, env: r.fake({}) })
+})
+
+test('a checkout rename keeps worktrees rooted at dot usable', t => {
+  const r = workerRepo(t, { worktrees: '.' })
+  const m = r.start()
+  r.add(m.id, 'edit', ['**'], 'codex')
+  const cwd = join(r.tmp, 'moved project')
+  renameSync(r.root, cwd)
+  assert.equal(r.json(['status', m.id], { cwd }).pieces.edit.changed, 0)
+})
+
+test('route never blocks on a repository config symlink to a named pipe', t => {
+  const r = workerRepo(t)
+  const pipe = join(r.tmp, 'pipe')
+  execFileSync('mkfifo', [pipe])
+  symlinkSync(pipe, join(r.root, 'belay.json'))
+  const result = spawnSync(process.execPath, [helper, 'route'], {
+    cwd: r.root, env: r.env, input: '{"prompt":"go"}', encoding: 'utf8', timeout: 1100,
+  })
+  assert.ifError(result.error)
+  assert.equal(result.status, 0)
+  assert.equal(result.stdout + result.stderr, '')
 })
 
 test('a timed-out worker loses its entire process group and releases its slot', async t => {

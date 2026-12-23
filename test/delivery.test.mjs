@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {
-  chmodSync, existsSync, linkSync, mkdirSync, readFileSync, readlinkSync,
-  rmSync, statSync, symlinkSync, unlinkSync,
+  appendFileSync, chmodSync, existsSync, linkSync, mkdirSync, readFileSync, readlinkSync,
+  rmSync, statSync, symlinkSync, truncateSync, unlinkSync,
 } from 'node:fs'
 import { join, relative } from 'node:path'
 import test from 'node:test'
@@ -205,6 +205,7 @@ test('deliver requires proof of the integration head, previews, then applies onl
   const incomplete = record(r, m)
   incomplete.integration.proof.commands.pop()
   r.write(join(m.dir, 'mission.json'), JSON.stringify(incomplete))
+  r.write(join(r.root, '.git/belay', m.id + '.json'), JSON.stringify(incomplete))
   assert.match(r.run(deliver, { code: 1 }).stderr, /proof|prove/i)
   assert.equal(r.read('edit'), 'draft')
   r.run(prove)
@@ -236,6 +237,157 @@ test('deliver requires proof of the integration head, previews, then applies onl
   for (const target of [p, m.integration]) assert.equal(existsSync(target.worktree), false)
   assert.deepEqual(heads(), landed)
   assert.deepEqual(checkout(r), initial)
+})
+
+test('delivery streams a sparse blob larger than 256 MiB without truncating it', t => {
+  const r = repo(t)
+  r.git('config', 'core.bigFileThreshold', '1m')
+  const m = r.start()
+  const p = r.add(m.id, 'large')
+  const path = join(p.worktree, 'large.bin')
+  r.write(path, 'first')
+  truncateSync(path, 257 * 1024 * 1024)
+  appendFileSync(path, 'last')
+  const hash = r.git('hash-object', '--', path)
+  r.run(['land', m.id, p.name, '--unproven'])
+  const { conflicts } = r.json(['deliver', m.id, '--unproven'])
+  assert.deepEqual(conflicts, [])
+  assert.equal(r.git('hash-object', '--', 'large.bin'), hash)
+})
+
+test('a failed smudge filter leaves its file intact and lets delivery continue', t => {
+  const r = repo(t, { files: { '.gitattributes': 'bad filter=broken\n', bad: 'old' } })
+  const m = r.start()
+  const p = r.add(m.id, 'filter')
+  r.write(join(p.worktree, 'bad'), 'new')
+  r.write(join(p.worktree, 'later'), 'deliver me')
+  r.run(['land', m.id, p.name, '--unproven'])
+  r.git('config', 'filter.broken.clean', 'cat')
+  r.git('config', 'filter.broken.smudge', 'exit 37')
+  r.git('config', 'filter.broken.required', 'true')
+  const result = r.json(['deliver', m.id, '--unproven'], { code: 2 })
+  assert.deepEqual(result.conflicts, ['bad'])
+  assert.deepEqual(result.applied, ['later'])
+  assert.equal(r.read('bad'), 'old')
+  assert.equal(r.read('later'), 'deliver me')
+  assert.equal(record(r, m).state, 'active')
+})
+
+test('smudge failures during either kind of structural swap preserve the originals', t => {
+  const r = repo(t, { files: {
+    '.gitattributes': 'expand/bad filter=broken\ncollapse filter=broken\n',
+    expand: 'original file', 'collapse/nested/leaf': 'original leaf',
+  } })
+  const m = r.start()
+  const p = r.add(m.id, 'filter')
+  unlinkSync(join(p.worktree, 'expand'))
+  r.write(join(p.worktree, 'expand/a'), 'first child')
+  r.write(join(p.worktree, 'expand/bad'), 'second child')
+  rmSync(join(p.worktree, 'collapse'), { recursive: true })
+  r.write(join(p.worktree, 'collapse'), 'new file')
+  r.write(join(p.worktree, 'other'), 'independent')
+  r.run(['land', m.id, p.name, '--unproven'])
+  r.git('config', 'filter.broken.clean', 'cat')
+  r.git('config', 'filter.broken.smudge', 'exit 37')
+  r.git('config', 'filter.broken.required', 'true')
+  const result = r.json(['deliver', m.id, '--unproven'], { code: 2 })
+  assert.deepEqual(result.applied, ['other'])
+  assert.ok(result.conflicts.includes('expand/bad'))
+  assert.ok(result.conflicts.includes('collapse'))
+  assert.equal(r.read('expand'), 'original file')
+  assert.equal(r.read('collapse/nested/leaf'), 'original leaf')
+  assert.equal(r.read('other'), 'independent')
+})
+
+test('a write failure in one folder does not abort other deliveries', {
+  skip: process.getuid() === 0 && 'root can write to a read-only folder',
+}, t => {
+  const r = repo(t, { files: { 'blocked/file': 'old', later: 'old' } })
+  const m = r.start()
+  const p = r.add(m.id, 'write')
+  for (const path of ['blocked/file', 'later']) r.write(join(p.worktree, path), 'new')
+  r.run(['land', m.id, p.name, '--unproven'])
+  const dir = join(r.root, 'blocked')
+  chmodSync(dir, 0o555)
+  try {
+    const result = r.json(['deliver', m.id, '--unproven'], { code: 2 })
+    assert.deepEqual(result.conflicts, ['blocked/file'])
+    assert.deepEqual(result.applied, ['later'])
+    assert.equal(r.read('blocked/file'), 'old')
+    assert.equal(r.read('later'), 'new')
+  } finally {
+    chmodSync(dir, 0o755)
+  }
+})
+
+function filteredRepo(t) {
+  const r = repo(t, { files: {
+    '.gitattributes': '*.win text eol=crlf\n*.view filter=local\n',
+    'lines.win': 'before\r\n', 'label.view': 'stored before\n',
+  } })
+  r.git('config', 'filter.local.clean', "sed 's/^checkout /stored /'")
+  r.git('config', 'filter.local.smudge', "sed 's/^stored /checkout /'")
+  r.git('config', 'filter.local.required', 'true')
+  r.write('label.view', 'checkout before\n')
+  return r
+}
+
+test('delivery compares and writes CRLF and clean/smudge files through Git', t => {
+  const r = filteredRepo(t)
+  const initial = checkout(r)
+  const m = r.start()
+  assert.equal(m.dirty, 0)
+  const p = r.add(m.id, 'filtered')
+  r.write(join(p.worktree, 'lines.win'), 'after\r\n')
+  r.write(join(p.worktree, 'label.view'), 'checkout after\n')
+  r.run(['land', m.id, p.name, '--unproven'])
+  assert.equal(r.git('show', p.branch + ':label.view'), 'stored after')
+  r.run(['deliver', m.id, '--unproven'])
+  assert.equal(r.read('lines.win'), 'after\r\n')
+  assert.equal(r.read('label.view'), 'checkout after\n')
+  assert.deepEqual(checkout(r), initial)
+})
+
+test('delivery compares under the original attributes and writes under the new ones', t => {
+  const r = repo(t, { files: {
+    '.gitattributes': '*.txt text eol=crlf\n', 'f.txt': 'before\r\n',
+  } })
+  const m = r.start()
+  const p = r.add(m.id, 'attributes')
+  r.write(join(p.worktree, '.gitattributes'), '*.txt -text\n')
+  r.write(join(p.worktree, 'f.txt'), 'after\n')
+  r.run(['land', m.id, p.name, '--unproven'])
+  const args = ['deliver', m.id, '--unproven']
+  const preview = r.json([...args, '--dry-run'])
+  assert.deepEqual(preview.conflicts, [])
+  assert.equal(r.read('f.txt'), 'before\r\n')
+  assert.deepEqual(r.json(args), preview)
+  assert.equal(r.read('.gitattributes'), '*.txt -text\n')
+  assert.equal(r.read('f.txt'), 'after\n')
+})
+
+test('a file becoming a folder uses the new folder’s own checkout attributes', t => {
+  const r = repo(t, { files: { folder: 'old' } })
+  const m = r.start()
+  const p = r.add(m.id, 'folder')
+  unlinkSync(join(p.worktree, 'folder'))
+  r.write(join(p.worktree, 'folder/.gitattributes'), '*.txt text eol=crlf\n')
+  r.write(join(p.worktree, 'folder/foo.txt'), 'hello\r\n')
+  r.run(['land', m.id, p.name, '--unproven'])
+  r.run(['deliver', m.id, '--unproven'])
+  assert.equal(r.read('folder/foo.txt'), 'hello\r\n')
+})
+
+test('check --restore recreates CRLF and clean/smudge working copies', t => {
+  const r = filteredRepo(t)
+  const m = r.start()
+  const p = r.add(m.id, 'restricted', ['owned'])
+  r.write(join(p.worktree, 'lines.win'), 'after\r\n')
+  r.write(join(p.worktree, 'label.view'), 'checkout after\n')
+  r.run(['check', m.id, p.name, '--restore'])
+  assert.equal(r.read(join(p.worktree, 'lines.win')), 'before\r\n')
+  assert.equal(r.read(join(p.worktree, 'label.view')), 'checkout before\n')
+  assert.deepEqual(r.json(['diff', m.id, p.name]).files, [])
 })
 
 test('delivery leaves concurrent edits, mode changes and symlink substitutions alone', t => {
@@ -302,8 +454,60 @@ test('headMoved compares commits even when the mission started detached, and aba
   assert.equal(r.read(join(p.worktree, 'base.txt')), 'new')
 })
 
-test('delivery checks all paths before deletions can clear an obstructing parent', t => {
-  const r = repo(t, { files: { file: 'one', 'dir/nested/leaf': 'two', 'blocked/leaf': 'three' } })
+test('delivery retries accept already applied updates, additions and deletions', t => {
+  const r = repo(t, { files: { existing: 'old', remove: 'old', retry: 'old' } })
+  const m = r.start()
+  const p = r.add(m.id, 'retry')
+  for (const path of ['existing', 'new', 'retry']) r.write(join(p.worktree, path), 'result')
+  unlinkSync(join(p.worktree, 'remove'))
+  r.run(['land', m.id, p.name, '--unproven'])
+  r.write('retry', 'local edit')
+  const args = ['deliver', m.id, '--unproven']
+  assert.deepEqual(r.json(args, { code: 2 }).conflicts, ['retry'])
+  assert.equal(r.read('retry'), 'local edit')
+  assert.equal(r.read('existing'), 'result')
+  assert.equal(r.read('new'), 'result')
+  assert.equal(existsSync(join(r.root, 'remove')), false)
+  r.write('retry', 'result')
+  const files = ['existing', 'new', 'retry']
+  const inodes = () => files.map(path => statSync(join(r.root, path)).ino)
+  const before = inodes()
+  assert.deepEqual(r.json(args).conflicts, [])
+  assert.deepEqual(inodes(), before)
+  assert.equal(record(r, m).state, 'delivered')
+})
+
+test('delivery plans both file and folder swaps and retries after manual resolution', t => {
+  const r = repo(t, { files: { file: 'one', 'dir/nested/leaf': 'two', retry: 'old' } })
+  const m = r.start()
+  const p = r.add(m.id, 'swap')
+  unlinkSync(join(p.worktree, 'file'))
+  r.write(join(p.worktree, 'file/leaf'), 'new leaf')
+  rmSync(join(p.worktree, 'dir'), { recursive: true })
+  r.write(join(p.worktree, 'dir'), 'new file')
+  r.write(join(p.worktree, 'retry'), 'resolved')
+  r.run(['land', m.id, p.name, '--unproven'])
+  r.write('retry', 'local edit')
+  const initial = checkout(r)
+  const args = ['deliver', m.id, '--unproven']
+  const preview = r.json([...args, '--dry-run'], { code: 2 })
+  assert.deepEqual(preview.conflicts, ['retry'])
+  assert.deepEqual([...preview.applied].sort(), ['dir', 'dir/nested/leaf', 'file', 'file/leaf'])
+  assert.equal(r.read('file'), 'one')
+  assert.equal(r.read('dir/nested/leaf'), 'two')
+  const result = r.json(args, { code: 2 })
+  assert.deepEqual(result, preview)
+  assert.equal(r.read('file/leaf'), 'new leaf')
+  assert.equal(r.read('dir'), 'new file')
+  assert.equal(r.read('retry'), 'local edit')
+  r.write('retry', 'resolved')
+  assert.deepEqual(r.json(args).conflicts, [])
+  assert.equal(record(r, m).state, 'delivered')
+  assert.deepEqual(checkout(r), initial)
+})
+
+test('a user edit or unrelated folder blocks a structural swap without losing work', t => {
+  const r = repo(t, { files: { file: 'one', 'dir/leaf': 'two', 'blocked/leaf': 'three' } })
   const m = r.start()
   const p = r.add(m.id, 'swap')
   unlinkSync(join(p.worktree, 'file'))
@@ -313,22 +517,16 @@ test('delivery checks all paths before deletions can clear an obstructing parent
     r.write(join(p.worktree, dir), 'new file')
   }
   r.run(['land', m.id, p.name, '--unproven'])
+  r.write('file', 'local file')
+  r.write('dir/leaf', 'local leaf')
   const mine = join(r.root, 'blocked/mine')
   mkdirSync(mine)
-  const args = ['deliver', m.id, '--unproven']
-  const preview = r.json([...args, '--dry-run'], { code: 2 })
-  assert.deepEqual([...preview.conflicts].sort(), ['blocked', 'dir', 'file/leaf'])
-  assert.deepEqual([...preview.applied].sort(), ['blocked/leaf', 'dir/nested/leaf', 'file'])
-  assert.equal(r.read('file'), 'one')
-  assert.equal(r.read('dir/nested/leaf'), 'two')
-  assert.equal(r.read('blocked/leaf'), 'three')
-  assert.ok(statSync(mine).isDirectory())
-  const result = r.json(args, { code: 2 })
-  assert.deepEqual(result, preview)
-  assert.equal(existsSync(join(r.root, 'file')), false)
-  assert.ok(statSync(join(r.root, 'dir')).isDirectory())
-  assert.equal(existsSync(join(r.root, 'dir/nested/leaf')), false)
-  assert.equal(existsSync(join(r.root, 'blocked/leaf')), false)
+  const result = r.json(['deliver', m.id, '--unproven'], { code: 2 })
+  for (const path of ['blocked', 'dir', 'dir/leaf', 'file', 'file/leaf']) {
+    assert.ok(result.conflicts.includes(path), path)
+  }
+  assert.equal(r.read('file'), 'local file')
+  assert.equal(r.read('dir/leaf'), 'local leaf')
   assert.ok(statSync(mine).isDirectory())
 })
 
@@ -352,8 +550,8 @@ test('clean preserves unlanded work and edits made after landing, unless forced'
   assert.equal(r.read('new file'), 'unlanded')
 })
 
-test('clean preserves staged edits and ignored files that snapshots would miss', t => {
-  const r = repo(t, { files: { 'base.txt': 'base\n', '.gitignore': '*.tmp\n' } })
+test('clean refuses staged-only work but ignores installed node_modules', t => {
+  const r = repo(t, { files: { 'base.txt': 'base\n', '.gitignore': 'node_modules/\n' } })
   const m = r.start()
   const p = r.add(m.id, 'staged')
   const file = join(p.worktree, 'base.txt')
@@ -364,11 +562,23 @@ test('clean preserves staged edits and ignored files that snapshots would miss',
   assert.equal(r.git('-C', p.worktree, 'show', ':base.txt'), 'only in the index')
   assert.ok(existsSync(m.integration.worktree))
   r.git('-C', p.worktree, 'restore', '--staged', '--', 'base.txt')
-  const ignored = join(m.integration.worktree, 'notes.tmp')
-  r.write(ignored, 'local notes')
-  r.run(['clean', m.id], { code: 1 })
-  assert.equal(r.read(ignored), 'local notes')
-  assert.ok(existsSync(p.worktree))
+  for (const { worktree } of [p, m.integration]) r.write(join(worktree, 'node_modules/pkg/index.js'), 'dependency')
+  r.run(['clean', m.id])
+  assert.equal(existsSync(p.worktree), false)
+  assert.equal(existsSync(m.integration.worktree), false)
+})
+
+test('piece drop saves the work and ignores installed node_modules', t => {
+  const r = repo(t, { files: { '.gitignore': 'node_modules/\n' } })
+  const m = r.start()
+  const p = r.add(m.id, 'installed')
+  r.write(join(p.worktree, 'node_modules/pkg/index.js'), 'dependency')
+  r.write(join(p.worktree, 'src.js'), 'keep me')
+  r.run(['piece', 'drop', m.id, p.name])
+  const ref = 'refs/belay/dropped/' + m.id + '/' + p.name
+  assert.equal(r.git('show', ref + ':src.js'), 'keep me')
+  assert.equal(r.git('ls-tree', '-r', '--name-only', ref, '--', 'node_modules'), '')
+  assert.equal(existsSync(p.worktree), false)
 })
 
 test('a chmod stales the proof and blocks clean even with core.fileMode disabled', t => {
