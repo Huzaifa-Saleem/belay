@@ -555,7 +555,7 @@ test('land rejects missing and stale proofs, commits the proved tree and invalid
   assert.equal(r.git('log', '-1', '--format=%B', piece.branch),
     `Build fix\n\nBelay piece fix (claude), mission ${m.id}.\nProof passed: echo ok`)
   const after = record(r, m)
-  assert.equal(after.integration.proof, null)
+  assert.deepEqual(after.integration.proof, { ...after.pieces.fix.proof, from: 'fix' })
   assert.equal(after.pieces.fix.landed, r.git('rev-parse', m.integration.branch))
   const followup = r.add(m.id, 'followup', ['base.txt'], 'claude', ['--from', 'integration'])
   assert.equal(r.read(join(followup.worktree, 'base.txt')), 'prove this\n')
@@ -685,6 +685,33 @@ for (const operation of ['land', 'drop']) {
   })
 }
 
+test('a proof carries over to integration only while it is the same tree with the same ignored files', t => {
+  const r = repo(t, { config: { proof: ['echo run >> "$PROOF_RUNS"'] } })
+  r.write('.gitignore', 'local\n')
+  r.git('add', '--', '.gitignore')
+  r.git('commit', '-qm', 'ignore')
+  const m = r.start()
+  const [one, two, three] = ['one', 'two', 'three'].map(name => r.add(m.id, name, [name]))
+  for (const piece of [one, two, three]) r.write(join(piece.worktree, piece.name), 'ready')
+  const env = { PROOF_RUNS: join(r.root, '..', m.id + '-runs') }
+  const proved = piece => {
+    r.run(['prove', m.id, piece.name], { env })
+    return r.json(['land', m.id, piece.name]).proved
+  }
+  assert.equal(proved(one), true)
+  assert.equal(r.json(['deliver', m.id, '--dry-run']).conflicts.length, 0)
+  // Together with the first piece this is a tree nobody has proved.
+  assert.equal(proved(two), false)
+  assert.match(r.run(['deliver', m.id], { code: 1 }).stderr, /prove/)
+
+  const other = r.start()
+  const alone = r.add(other.id, 'alone', ['alone'])
+  r.write(join(alone.worktree, 'alone'), 'ready')
+  r.write(join(alone.worktree, 'local'), 'only the builder has this')
+  r.run(['prove', other.id, 'alone'], { env })
+  assert.equal(r.json(['land', other.id, 'alone']).proved, false)
+})
+
 test('land adopts an interrupted merge without creating another commit', t => {
   const r = repo(t, { config: { proof: ['true'] } })
   const m = r.start()
@@ -705,7 +732,8 @@ test('land adopts an interrupted merge without creating another commit', t => {
   assert.equal(r.git('rev-parse', p.branch), commit)
   assert.equal(recovered.pieces.interrupted.landed, merge)
   assert.equal(recovered.integration.head, merge)
-  assert.equal(recovered.integration.proof, null)
+  // Nothing else had landed, so the recovered merge is the tree the piece was proved on.
+  assert.deepEqual(recovered.integration.proof, { ...recovered.pieces.interrupted.proof, from: p.name })
 })
 
 test('land refuses to adopt a merge with the expected parents but a different tree', t => {

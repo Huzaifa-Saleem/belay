@@ -50,6 +50,24 @@ Belay: direct — a one-line fix in a file I have open.
 Belay: mission (2 researchers, 2 builders, 2 reviewers) — touches the client and its tests; cause not yet known.
 ```
 
+It calls you boss. If you would rather be called something else, or nothing, say so in
+your `CLAUDE.md`. It never uses the name in files, commits or pull requests.
+
+Every job ends the same way, in a few short lines:
+
+```
+Done
+- Uploads retry three times, then show the error
+- Checked: npm test passed
+- Review found 1 real fault, repaired
+
+Left
+- Not tried on a slow connection
+```
+
+Going to sleep? Say so. It keeps working, makes the choices that can be undone, and holds
+anything that needs your yes (pushing, publishing, deleting) for when you are back.
+
 Tell it what proves your code works, once, in `belay.json` at the root of the repository:
 
 ```json
@@ -89,7 +107,9 @@ you an unproven result.
 
 A mission uses more of your Claude and Codex allowance than doing the same thing in one
 session: several researchers, several builders, and a reviewer per piece. That is the
-trade. Belay keeps it in check by triaging every prompt (most are answered directly),
+trade. To keep it quick, small and medium changes are done directly, every piece moves on by
+itself without waiting for the others, the proof and the review run side by side, and
+nothing is proved twice on the same files. Belay keeps the cost in check by triaging every prompt (most are answered directly),
 by using the smallest swarm that fits, by capping every loop (two fix rounds per piece,
 one review round), and by `/belay:size`. Researchers run on a smaller model.
 

@@ -1,6 +1,6 @@
 ---
 name: mission
-description: Run a piece of work as a Belay mission. Research first, split the work into pieces that own separate files, build the pieces in parallel with Claude and Codex workers in their own git worktrees, run the proof yourself, have the other vendor's model review each piece, then integrate and deliver. Use when Belay is on and a request is more than a question or a change of a few lines.
+description: Run a piece of work as a Belay mission. Research what is not known, split the work into pieces that own separate files, build the pieces in parallel with Claude and Codex workers in their own git worktrees, run the proof yourself, have the other vendor's model review each piece, then integrate and deliver. Use when Belay is on and a request has parts that can be built side by side, a cause nobody knows yet, or a cost if it goes wrong.
 argument-hint: "[what to build or fix]"
 ---
 
@@ -16,20 +16,41 @@ as a command, it is: $ARGUMENTS
 
 ## Five rules that do not bend
 
-1. **Research before building.** No builder is dispatched until researchers have
-   reported and you have written down what is known.
+1. **Know before building.** No builder is dispatched until the facts its piece rests on
+   are written down with where they were read. What is not known is researched. What you
+   already know, or can read in a minute, is not researched again.
 2. **A report is a claim.** What changed comes from `belay diff`. Whether it works comes
    from `belay prove`. Never pass a worker's "done, tests pass" on to the person.
 3. **One writer per file.** Every piece owns its files. All changes, including fixes
    after integration, go through a piece. You do not edit a worktree by hand.
 4. **The other vendor reviews.** A finding needs a scenario and evidence, and you check
    it against the code before anyone acts on it.
-5. **Every loop has an end.** Two fix rounds per piece, one review round per piece, and
+5. **Every loop has an end.** Two fix rounds per piece, one review round per piece, no
+   polish rounds, and
    across the whole mission at most two pieces dropped or plans redone. Then you stop
    and tell the person what you learned.
 
 Git history and the outside world belong to the person: no commits to their branches,
 no pushes, no pull requests, unless they asked.
+
+## Never wait for what you do not need
+
+Most of a mission's time is spent waiting. These habits remove it:
+
+- **Everything independent starts in one message.** Researchers together, builders
+  together. Starting them one after another is the most common way to lose time.
+- **Each piece moves on by itself.** When one comes back, check it, prove it, review it
+  and land it at once. Do not hold it until the others are back.
+- **Review and proof run at the same time.** Start the reviewer as soon as you have read
+  the diff, and the proof beside it.
+- **Work the critical path.** Start the piece that others wait for, or that will take
+  longest, first. If one piece is much larger than the rest, split it.
+- **Use the wait.** While workers build, write the report's facts, prepare the next
+  wave's briefs, or answer the person. Do not poll.
+- **One heavy check at a time.** Two proofs side by side slow each other down and can
+  make tests with a time limit fail.
+- **Say something.** A line when a piece lands, or when a wait gets long: what is
+  finished, what you wait for.
 
 ## 0. Before you start
 
@@ -58,8 +79,12 @@ the same time, both vendors counted together.
 | Size | Researchers | Workers building at once | Review of each piece |
 |---|---|---|---|
 | small | 1 | 2 | one reviewer |
-| medium | up to 3 | 3 | one reviewer |
-| large | up to 5 | 5, at most 3 of them Codex | two reviewers, then one review of the integrated whole |
+| medium | up to 4 | 5, at most 3 of them Codex | one reviewer |
+| large | up to 8 | 12, at most 6 of them Codex | one reviewer, then one review of the integrated whole |
+
+A limit the person has set on usage, time or cost outranks this table. If you can read how
+much of the limit is used, do so before each batch, and stop dispatching while there is
+still room to check and land what has been built.
 
 More pieces than the ceiling run in batches: start the next when one finishes. If
 research shows the job is small after all, drop the mission and do it directly. Say so.
@@ -81,7 +106,10 @@ mention it once.
 
 ## 3. Research
 
-Write down the questions whose answers would change the plan: where this lives and
+Skip this step when nothing is open: you read the code in this conversation, or a few
+files settle it. Then write what you know in `<dir>/research/summary.md` and go on.
+
+Otherwise write down the questions whose answers would change the plan: where this lives and
 what calls it; how this kind of thing is already done here; what the tests cover; what
 a library or API really does (check, do not remember); what this could break.
 
@@ -93,6 +121,8 @@ the ceiling:
 - For a design question where a second vendor's view is worth having, write the
   question to a file and run `belay codex research <id> <name> --question-file <file>`
   in the background (add `--web` if it needs the internet).
+
+A piece whose own facts are settled does not wait for the other researchers.
 
 A researcher that fails gets one retry. After that its question goes on the list of
 unknowns. Then write `<dir>/research/summary.md`: what is established (file and line,
@@ -212,8 +242,10 @@ mission's limit of two.
 
 ## 8. Review
 
-A piece that passes its proof is reviewed with fresh context, on the real diff and the
-proof output. The reviewer is not shown the builder's report.
+Every piece is reviewed with fresh context, on the real diff. Start the review once you
+have read the diff and found it complete, beside the proof, not after it. If the proof then
+fails, let the review finish and send both back in one message. The reviewer is not shown
+the builder's report.
 
 | The piece was built by | Codex installed | Reviewed by |
 |---|---|---|
@@ -221,8 +253,8 @@ proof output. The reviewer is not shown the builder's report.
 | Codex | yes | Claude: a `belay:reviewer` agent |
 | Claude | no | a fresh `belay:reviewer` agent. Tell the person the review was same-vendor. |
 
-At size large, do both for every piece, and after integration review the whole with
-`belay diff <id> integration --out <file>` and one reviewer of each vendor.
+At size large, also review the integrated whole once, with
+`belay diff <id> integration --out <file>` and a reviewer of the vendor that built less of it.
 
 For a Claude reviewer, write the diff to a file first, because reviewers have no shell:
 
@@ -232,7 +264,7 @@ belay diff <id> <name> --out <dir>/reviews/<name>.diff
 
 Then Agent tool, `subagent_type: "belay:reviewer"`. The prompt: the line
 `[Belay worker]`, then "Review piece `<name>`. The change: `<dir>/reviews/<name>.diff`.
-The proof output: the newest file for this piece in `<dir>/proofs/`. The request:
+The proof output, if it is there yet: the newest file for this piece in `<dir>/proofs/`. The request:
 `<dir>/ask.md`. The brief: `<dir>/briefs/<name>.md`. The code as changed is under
 `<worktree>`."
 
@@ -241,7 +273,9 @@ completed review.
 
 Then judge the findings yourself. A reviewer can be wrong, and acting on a wrong
 finding makes the work worse. Open the file and follow each scenario. Confirmed
-findings go back to the builder in one message, in the shape above. When it returns:
+findings of high or medium severity go back to the builder in one message, in the shape
+above. A low one goes along if something is going back anyway, and into the report
+otherwise: it is not worth a round of its own. When it returns:
 check in the diff that each confirmed finding is actually fixed, and run `belay prove`
 again. That is the one review round. A `rethink` verdict you agree with means the plan
 was wrong: go back to step 4 with what you learned, within the mission's limit.
@@ -253,6 +287,10 @@ belay land <id> <name>            # commits exactly what was proved, merges it i
 belay prove <id> integration      # the pieces together (add --setup if a piece changed dependencies)
 belay deliver <id>                # copies the result into the person's checkout as uncommitted changes
 ```
+
+When `land` says "integration is the tree that was proved" (usual with a single piece),
+the second proof is already done: go straight to `deliver`. Prove integration once, after
+the last piece has landed, not after each.
 
 `land` refuses work that changed after it was proved: prove it again. If `land` reports
 a merge conflict, two pieces touched the same file, which the ownership rules should
@@ -271,18 +309,40 @@ so. Then `belay clean <id>`.
 
 ## 10. Report
 
-Tell the person, briefly and in this order:
+Two lists, one short line a point, at most five points each:
 
-1. What is now true, in a sentence.
-2. What changed: the files, grouped by piece.
-3. The proof: the commands, that you ran them and they passed. If you chose them
-   yourself, say so, so they can go into `belay.json`. If there was none, say the
-   result is unproven.
-4. What the reviewers found that was real, and what was done about it.
-5. What is not verified, not done, or theirs to decide.
+```
+**Done**
+- <what now works, in the person's words>
+- Checked: `<proof commands>` passed
+- Review found <n> real faults, all repaired
+
+**Left**
+- <not finished, not checked, or theirs to decide>
+```
+
+No introduction, no story of the mission, no list of files unless they ask: the detail is
+in `<dir>`. Lead with what they can now do, not with how it was built. A point that needs
+two sentences is two points or not worth telling. If you chose the proof commands
+yourself, say so, so they can go into `belay.json`. If there was no proof, the first point
+under **Left** is that the result is unproven. If nothing is left, write "Nothing". After
+the lists only a question you need answered may follow.
 
 Before writing it, run `belay status <id>` and make sure every piece you describe as
-done is recorded as landed. Do not narrate the mission; the detail is in `<dir>`.
+done is recorded as landed.
+
+## When the person is away
+
+If they say they are leaving or going to sleep and want the work to go on, do not stop at
+a question they cannot answer.
+
+- **A choice that can be undone:** take your own recommendation, write it in
+  `<dir>/plan.md`, and go on.
+- **A yes only they can give** (trusting commands, pushing, publishing, spending,
+  deleting, anything outside the repository): hold that step, finish everything that
+  does not depend on it, and put it in the report. Being away is not a yes.
+- **The report comes first when they return.** Lead with what is ready, then the held
+  steps, each as one question they can answer in a word.
 
 ## When something goes wrong
 

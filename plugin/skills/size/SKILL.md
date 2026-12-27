@@ -7,4 +7,4 @@ disable-model-invocation: true
 
 The person asked for size: $ARGUMENTS
 
-If that is `small`, `medium` or `large`, run `belay size $ARGUMENTS` and confirm in one line what it means: small is one researcher and one or two builders; medium is two or three researchers and up to three builders; large is up to five of each with review by both vendors. Larger swarms use proportionally more of their Claude and Codex allowance. If it is anything else, show the current size (`belay state --json`) and the three choices.
+If that is `small`, `medium` or `large`, run `belay size $ARGUMENTS` and confirm in one line what it means: small is one researcher and up to two workers at once; medium is up to four researchers and five workers at once; large is up to eight researchers and twelve workers at once, and one more review of the whole. Larger swarms use proportionally more of their Claude and Codex allowance. If it is anything else, show the current size (`belay state --json`) and the three choices.

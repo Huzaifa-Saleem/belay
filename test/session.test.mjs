@@ -21,7 +21,8 @@ test('hooks skip nonrequests, workers and disabled sessions, and render runtime 
   const hook = (name, data) => r.run([name], {
     input: typeof data === 'string' ? data : JSON.stringify(data),
   }).stdout
-  for (const prompt of [undefined, '', '  ', '/help', '!echo', 'Do this [Belay worker] please']) {
+  for (const prompt of [undefined, '', '  ', '/help', '!echo', 'Do this [Belay worker] please',
+    '<task-notification>\n<status>completed</status>', '[SYSTEM NOTIFICATION - NOT USER INPUT]\nA job finished.']) {
     assert.equal(hook('route', { prompt }), '')
   }
   assert.equal(hook('route', '{'), '')
@@ -29,9 +30,14 @@ test('hooks skip nonrequests, workers and disabled sessions, and render runtime 
   const route = hook('route', { prompt: 'go' })
   assert.equal(JSON.parse(r.run(['--json', 'route'], { input: '{"prompt":"go"}' }).stdout), route)
   assert.match(route, /Swarm size: large\. Proof: first && echo \$&\. Codex: available\. Repository: yes/)
+  assert.match(route, /Call the person "boss"/)
+  assert.match(route, /\*\*Done\*\*.*\*\*Left\*\*/)
+  // Every prompt pays for this text, so what a session needs only once belongs in the primer.
+  assert.ok(route.split(/\s+/).length < 200)
   for (const agent_type of ['', undefined]) {
     const primer = hook('session-start', { agent_type })
     assert.ok(primer.includes(shim))
+    assert.match(primer, /Call the person "boss"/)
     assert.doesNotMatch(primer, /\{\{/)
   }
   r.run(['off'])
