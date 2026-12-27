@@ -17,7 +17,7 @@ worker's word.
 
 | Part | Where | What it is |
 |---|---|---|
-| The note | `plugin/hooks/hooks.json`, `plugin/lib/directive.md` | About 200 words added to every prompt by a `UserPromptSubmit` hook: triage, then either answer directly or run a mission. |
+| The note | `plugin/hooks/hooks.json`, `plugin/lib/directive.md` | Under 200 words added to every prompt by a `UserPromptSubmit` hook: triage, then either answer directly or run a mission. How a mission runs is said once a session, in `plugin/lib/primer.md`, because most prompts are a few words long and should not each pay for it. |
 | The method | `plugin/skills/mission/SKILL.md`, `plugin/agents/` | The mission, step by step, and the three roles: researcher, builder, reviewer. Prose, because it is judgment. |
 | The helper | `plugin/bin/belay`, `plugin/lib/belay.mjs` | Worktrees, Codex processes, snapshots, the proof, ownership checks, commits, merges, delivery. Code, because it must be the same every time and must not depend on an agent telling the truth. |
 

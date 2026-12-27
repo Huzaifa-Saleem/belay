@@ -422,7 +422,8 @@ function runHook(command) {
   const data = JSON.parse(read(0))
   if (command === 'route') {
     const prompt = data.prompt?.trim()
-    if (!prompt || /^[!/]/.test(prompt) || prompt.includes('[Belay worker]')) return
+    // A background job that finishes arrives as a prompt too, but nobody is asking for anything.
+    if (!prompt || /^(?:[!/]|<task-notification>|\[SYSTEM NOTIFICATION)/.test(prompt) || prompt.includes('[Belay worker]')) return
   } else if (data.agent_type) return
   const cfg = config(findRoot())
   if (!cfg.repo || !cfg.enabled) return
@@ -1578,8 +1579,17 @@ function landPiece(cfg, m, dir, name, opts) {
   }
   piece.landed = head(cwd)
   integration.head = piece.landed
-  integration.proof = null
-  return { landed: piece.landed, message: `Landed ${name} at ${piece.landed}` }
+  // The first piece to land often makes integration the very tree that was just proved.
+  // Running the same commands on it again tells nothing new. Ignored files are not part
+  // of a tree but can decide a proof, so they must be the same ones too.
+  const proved = !opts.unproven && treeOf(cwd, piece.landed) === tree && ignored(piece.worktree) === ignored(cwd)
+  integration.proof = proved ? { ...piece.proof, from: name } : null
+  const next = proved ? ', integration is the tree that was proved' : ''
+  return { landed: piece.landed, proved, message: `Landed ${name} at ${piece.landed}${next}` }
+}
+
+function ignored(cwd) {
+  return git(cwd, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory', '--')
 }
 
 async function land(cfg, id, name, opts) {
